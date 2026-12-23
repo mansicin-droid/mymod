@@ -1,0 +1,51 @@
+<resources>
+    <string name="app_name">Arama</string>
+    <string name="nav_diagnostics">Teşhis</string>
+    <string name="nav_dialer">Arama</string>
+    <string name="nav_logs">Günlük</string>
+    <string name="nav_settings">Ayarlar</string>
+
+    <string name="diag_title">Bağlantı Teşhisi</string>
+    <string name="diag_subtitle">Tailscale, çıkış sunucusu ve Exolve SIP hattı</string>
+    <string name="diag_run_full">Tam Teşhis Başlat</string>
+    <string name="diag_running">Teşhis çalışıyor…</string>
+    <string name="diag_share_report">Raporu Paylaş</string>
+    <string name="diag_open_vpn">VPN Ayarları</string>
+    <string name="diag_step_vpn">Tailscale / VPN Tüneli</string>
+    <string name="diag_step_server">Exit Node Sunucu Erişimi</string>
+    <string name="diag_step_ip">Dış IP ve Ülke Kontrolü</string>
+    <string name="diag_step_sip">Exolve SIP Sunucusu</string>
+    <string name="diag_step_call_error">Son Arama Hata Kodu</string>
+
+    <string name="dialer_title">Arama Paneli</string>
+    <string name="dialer_placeholder">+7 9XX XXX XX XX</string>
+    <string name="dialer_call">Ara</string>
+    <string name="dialer_clear">Temizle</string>
+    <string name="dialer_backspace">Geri sil</string>
+    <string name="dialer_recent_calls">Son Aramalar</string>
+    <string name="dialer_empty_calls">Henüz kayıtlı arama denemesi yok</string>
+    <string name="dialer_empty_calls_hint">Yukarıdaki tuş takımından numara girip bağlantı durumunu doğrulayarak arama başlatabilirsiniz.</string>
+    <string name="dialer_system_dialer">Sistem Çeviricisinde Aç</string>
+
+    <string name="logs_title">Teşhis Günlüğü</string>
+    <string name="logs_clear">Temizle</string>
+    <string name="logs_copy">Kopyala</string>
+    <string name="logs_empty">Henüz teşhis kaydı yok</string>
+    <string name="logs_empty_hint">Teşhis çalıştırdığınızda veya arama denediğinizde tüm olaylar ve SIP hata kodları burada listelenir.</string>
+    <string name="logs_sip_guide">SIP Hata Kodu Rehberi</string>
+
+    <string name="settings_title">Ayarlar</string>
+    <string name="settings_section_tailscale">Tailscale &amp; Çıkış Sunucusu</string>
+    <string name="settings_section_exolve">MTS Exolve / SIP Hesabı</string>
+    <string name="settings_section_github">GitHub Actions &amp; SDK Durumu</string>
+    <string name="settings_save">Ayarları Kaydet</string>
+    <string name="settings_saved">Ayarlar güvenle kaydedildi</string>
+    <string name="settings_copy_workflow">build.yml Kopyala</string>
+    <string name="settings_workflow_copied">GitHub Actions build.yml panoya kopyalandı</string>
+
+    <string name="cd_brand_icon">Arama uygulama simgesi</string>
+    <string name="cd_status_icon">Durum göstergesi</string>
+    <string name="cd_toggle_password">Şifreyi göster veya gizle</string>
+    <string name="cd_expand_details">Detayları aç veya kapat</string>
+    <string name="cd_delete_call">Kaydı sil</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Arama",
+  "description": "Tailscale çıkış düğümü, dış IP doğrulaması ve MTS Exolve SIP teşhis ve arama uygulaması",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
