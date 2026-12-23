@@ -4,8 +4,10 @@ import com.example.data.model.TailscaleDevice
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,6 +22,69 @@ class TailscaleApiClient {
     val message: String,
     val httpCode: Int? = null,
   )
+
+  suspend fun createAuthKey(apiToken: String): Result<String> = withContext(Dispatchers.IO) {
+    val cleanToken = apiToken.trim()
+    if (cleanToken.isEmpty()) {
+      return@withContext Result.failure(IllegalArgumentException("Tailscale API anahtarı boş."))
+    }
+    // If user already provided a device auth key (tskey-auth-...), use it directly
+    if (cleanToken.startsWith("tskey-auth-")) {
+      return@withContext Result.success(cleanToken)
+    }
+
+    val payload = JSONObject()
+      .put("expirySeconds", 3600)
+      .put("description", "Arama Android")
+      .put(
+        "capabilities",
+        JSONObject().put(
+          "devices",
+          JSONObject().put(
+            "create",
+            JSONObject()
+              .put("reusable", false)
+              .put("ephemeral", false)
+              .put("preauthorized", true),
+          ),
+        ),
+      )
+      .toString()
+
+    val request = Request.Builder()
+      .url("https://api.tailscale.com/api/v2/tailnet/-/keys")
+      .header("Authorization", "Bearer $cleanToken")
+      .header("Accept", "application/json")
+      .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+      .build()
+
+    try {
+      client.newCall(request).execute().use { response ->
+        val body = response.body?.string().orEmpty()
+        if (!response.isSuccessful) {
+          val msg = when (response.code) {
+            401 -> "Tailscale API anahtarı geçersiz veya süresi dolmuş (HTTP 401)."
+            403 -> "Bu API anahtarında Auth Key oluşturma izni yok (HTTP 403). Tailscale panelinden 'auth_keys' yazma yetkili anahtar oluşturun veya doğrudan 'tskey-auth-...' anahtarı girin."
+            else -> "Auth Key oluşturulamadı (HTTP ${response.code})."
+          }
+          return@withContext Result.failure(TailscaleHttpException(msg, response.code))
+        }
+        val key = JSONObject(body).optString("key").trim()
+        if (key.isEmpty()) {
+          return@withContext Result.failure(IllegalStateException("Tailscale API boş Auth Key döndürdü."))
+        }
+        Result.success(key)
+      }
+    } catch (e: TailscaleHttpException) {
+      Result.failure(e)
+    } catch (e: Exception) {
+      Result.failure(
+        IllegalStateException(
+          e.localizedMessage ?: "Tailscale API sunucusuna ulaşılamadı.",
+        ),
+      )
+    }
+  }
 
   suspend fun fetchDevices(apiToken: String): Result<List<TailscaleDevice>> = withContext(Dispatchers.IO) {
     val cleanToken = apiToken.trim()

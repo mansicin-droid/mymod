@@ -25,6 +25,9 @@ import com.example.data.network.SipOptionsProber
 import com.example.data.network.TailscaleApiClient
 import com.example.data.network.TailscaleHttpException
 import com.example.data.network.VpnInspector
+import com.example.data.tailscale.EmbeddedExitNode
+import com.example.data.tailscale.EmbeddedTailscaleManager
+import com.example.data.tailscale.EmbeddedTailscaleState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,11 +70,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val callDao = database.callRecordDao()
   private val settingsRepository = SettingsRepository(application)
   private val vpnInspector = VpnInspector(application)
+  private val externalIpClient = ExternalIpClient()
   private val tailscaleApi = TailscaleApiClient()
+  val embeddedTailscale = EmbeddedTailscaleManager.get(application)
   private val runner = DiagnosticRunner(
     vpnInspector = vpnInspector,
     serverProbe = ServerProbe(),
-    externalIpClient = ExternalIpClient(),
+    externalIpClient = externalIpClient,
     sipOptionsProber = SipOptionsProber(),
   )
 
@@ -79,6 +84,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     DiagnosticsUiState(vpnSnapshot = vpnInspector.snapshot()),
   )
   val uiState: StateFlow<DiagnosticsUiState> = _uiState.asStateFlow()
+
+  val embeddedState: StateFlow<EmbeddedTailscaleState> = embeddedTailscale.state
 
   private val _tailscaleState = MutableStateFlow<TailscaleDevicesState>(TailscaleDevicesState.Idle)
   val tailscaleState: StateFlow<TailscaleDevicesState> = _tailscaleState.asStateFlow()
@@ -101,7 +108,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _openDialerEvent = MutableSharedFlow<Unit>()
   val openDialerEvent: SharedFlow<Unit> = _openDialerEvent.asSharedFlow()
 
+  private val _requestStartVpnEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+  val requestStartVpnEvent: SharedFlow<Unit> = _requestStartVpnEvent.asSharedFlow()
+
   private var autoRanOnce = false
+  @Volatile
+  private var authInProgress = false
 
   init {
     viewModelScope.launch {
@@ -325,17 +337,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           devices = devices,
           fetchedAtMs = System.currentTimeMillis(),
         )
-        val currentSettings = settingsRepository.settingsFlow.first()
-        if (!currentSettings.hasExitNodeConfigured) {
-          val preferredExit = devices.firstOrNull { it.advertisesExitNode && it.online }
-            ?: devices.firstOrNull { it.advertisesExitNode }
-          if (preferredExit != null) {
-            val host = preferredExit.ipv4.ifBlank { preferredExit.name }
-            if (host.isNotBlank()) {
-              settingsRepository.selectExitNode(host, preferredExit.displayName)
-            }
-          }
-        }
         logDao.insert(
           DiagnosticLogEntity(
             timestampMs = System.currentTimeMillis(),
@@ -371,21 +372,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun selectExitNode(device: TailscaleDevice) {
-    val host = device.ipv4.ifBlank { device.name }
+    val host = device.ipv4.ifBlank { device.name }.trimEnd('.')
     if (host.isBlank()) return
-    viewModelScope.launch {
-      settingsRepository.selectExitNode(host, device.displayName)
-      logDao.insert(
-        DiagnosticLogEntity(
-          timestampMs = System.currentTimeMillis(),
-          source = DiagnosticSource.SERVER.name,
-          severity = CheckStatus.PASS.name,
-          code = "EXIT_SEL",
-          title = "Exit Node seçildi: ${device.displayName}",
-          detail = "Hedef adres: $host (${device.os})",
-        ),
-      )
-      _toastMessage.emit("Exit Node seçildi: ${device.displayName}")
+    embeddedTailscale.selectExitNodeByHostOrName(
+      host = host,
+      displayName = device.displayName,
+      stableNodeId = device.nodeId,
+    ) { succeeded, errorMessage ->
+      viewModelScope.launch {
+        if (succeeded) {
+          settingsRepository.selectExitNode(host, device.displayName)
+          logDao.insert(
+            DiagnosticLogEntity(
+              timestampMs = System.currentTimeMillis(),
+              source = DiagnosticSource.SERVER.name,
+              severity = CheckStatus.PASS.name,
+              code = "EXIT_ACTIVE",
+              title = "Exit Node seçildi: ${device.displayName}",
+              detail = "Hedef adres: $host • VPN başlatılıyor.",
+            ),
+          )
+          _toastMessage.emit("Exit Node ayarlandı (${device.displayName}) — VPN açılıyor")
+          _requestStartVpnEvent.tryEmit(Unit)
+        } else {
+          logDao.insert(
+            DiagnosticLogEntity(
+              timestampMs = System.currentTimeMillis(),
+              source = DiagnosticSource.SERVER.name,
+              severity = CheckStatus.FAIL.name,
+              code = "EXIT_FAIL",
+              title = "Exit Node ayarlanamadı: ${device.displayName}",
+              detail = errorMessage.ifBlank { "Exit Node uygulanamadı." },
+            ),
+          )
+          _toastMessage.emit(errorMessage.ifBlank { "Exit Node ayarlanamadı" })
+        }
+      }
     }
   }
 
@@ -464,6 +486,212 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         else -> Unit
       }
+    }
+  }
+
+  private suspend fun resolveTailscaleToken(): String {
+    val saved = settingsRepository.settingsFlow.first()
+    val injectedKey = BuildConfig.TAILSCALE_API_KEY.trim()
+    val isPlaceholder = injectedKey.isEmpty() || injectedKey.equals("MY_TAILSCALE_API_KEY", ignoreCase = true)
+    return saved.tailscaleApiToken.ifBlank {
+      if (!isPlaceholder) injectedKey else ""
+    }
+  }
+
+  fun prepareTailscaleWithoutVpn() {
+    connectEmbeddedWithApiKey(silentToast = true, startTunnel = false)
+  }
+
+  fun startVpnIfExitNodeSelected() {
+    if (!embeddedTailscale.hasSelectedExitNode()) {
+      viewModelScope.launch {
+        _toastMessage.emit("Önce listeden bir çevrimiçi Exit Node seçin.")
+      }
+      return
+    }
+    _requestStartVpnEvent.tryEmit(Unit)
+  }
+
+  fun startEmbeddedTailscaleAfterPermission() {
+    if (!embeddedTailscale.hasSelectedExitNode()) {
+      viewModelScope.launch {
+        _toastMessage.emit("Önce listeden bir çevrimiçi Exit Node seçin — tünel başlatılmadı.")
+      }
+      return
+    }
+    if (!embeddedTailscale.startVpnService()) return
+    embeddedTailscale.setWantRunning(true)
+    viewModelScope.launch {
+      logDao.insert(
+        DiagnosticLogEntity(
+          timestampMs = System.currentTimeMillis(),
+          source = DiagnosticSource.TAILSCALE.name,
+          severity = CheckStatus.PASS.name,
+          code = "TS_START",
+          title = "Gömülü Tailscale VPN başlatıldı",
+          detail = "Seçili Exit Node üzerinden tünel açıldı (tarayıcı girişi devre dışı).",
+        ),
+      )
+      kotlinx.coroutines.delay(1500L)
+      refreshExternalIp()
+    }
+  }
+
+  fun connectEmbeddedWithApiKey(
+    silentToast: Boolean = false,
+    startTunnel: Boolean = false,
+  ) {
+    if (authInProgress) return
+    viewModelScope.launch {
+      authInProgress = true
+      try {
+        embeddedTailscale.ensureStarted()
+        var current = embeddedTailscale.state.value
+        repeat(6) {
+          embeddedTailscale.refreshStatus()
+          current = embeddedTailscale.state.value
+          if (current.backendState != "NoState" && current.backendState != "Stopped") return@repeat
+          kotlinx.coroutines.delay(250L)
+        }
+        val shouldStartTunnel = startTunnel && embeddedTailscale.hasSelectedExitNode()
+        if (current.isRunning || (!current.needsLogin && current.selfIp.isNotBlank())) {
+          if (shouldStartTunnel) {
+            embeddedTailscale.setWantRunning(true)
+          }
+          return@launch
+        }
+
+        val token = resolveTailscaleToken()
+        if (token.isBlank()) {
+          val msg = "TAILSCALE_API_KEY tanımlı değil. AI Studio Secrets paneline Tailscale API anahtarınızı ekleyin."
+          embeddedTailscale.reportError(msg)
+          if (!silentToast) _toastMessage.emit(msg)
+          return@launch
+        }
+
+        val keyResult = tailscaleApi.createAuthKey(token)
+        keyResult.onSuccess { authKey ->
+          val loginRes = embeddedTailscale.loginWithAuthKeyNow(authKey, startTunnel = shouldStartTunnel)
+          loginRes.onSuccess {
+            logDao.insert(
+              DiagnosticLogEntity(
+                timestampMs = System.currentTimeMillis(),
+                source = DiagnosticSource.TAILSCALE.name,
+                severity = CheckStatus.PASS.name,
+                code = "TS_API_AUTH",
+                title = "Tailscale API anahtarı ile oturum açıldı",
+                detail = "Exit Node seçimi bekleniyor; tarayıcı açmadan doğrulandı.",
+              ),
+            )
+            if (!silentToast) _toastMessage.emit("Tailscale API ile oturum açıldı — Exit Node seçin")
+          }.onFailure { err ->
+            val msg = err.message ?: "Tailscale API oturumu başlatılamadı."
+            embeddedTailscale.reportError(msg)
+            logDao.insert(
+              DiagnosticLogEntity(
+                timestampMs = System.currentTimeMillis(),
+                source = DiagnosticSource.TAILSCALE.name,
+                severity = CheckStatus.FAIL.name,
+                code = "TS_AUTH_ERR",
+                title = "API oturumu başarısız",
+                detail = msg,
+              ),
+            )
+            if (!silentToast) _toastMessage.emit(msg)
+          }
+        }.onFailure { err ->
+          val msg = err.message ?: "Tailscale Auth Key oluşturulamadı."
+          embeddedTailscale.reportError(msg)
+          logDao.insert(
+            DiagnosticLogEntity(
+              timestampMs = System.currentTimeMillis(),
+              source = DiagnosticSource.TAILSCALE.name,
+              severity = CheckStatus.FAIL.name,
+              code = "TS_KEY_ERR",
+              title = "Auth Key oluşturma hatası",
+              detail = msg,
+            ),
+          )
+          if (!silentToast) _toastMessage.emit(msg)
+        }
+      } finally {
+        authInProgress = false
+      }
+    }
+  }
+
+  fun stopEmbeddedTailscale() {
+    embeddedTailscale.stopVpnService()
+    viewModelScope.launch {
+      _toastMessage.emit("Gömülü Tailscale VPN durduruldu")
+    }
+  }
+
+  fun refreshExternalIp() {
+    viewModelScope.launch {
+      externalIpClient.fetchExternalIp().onSuccess { result ->
+        _uiState.update { it.copy(externalIp = result) }
+      }
+    }
+  }
+
+  fun refreshEmbeddedTailscale() {
+    val canKeepTunnel = embeddedTailscale.state.value.vpnTunnelUp && embeddedTailscale.hasSelectedExitNode()
+    connectEmbeddedWithApiKey(silentToast = false, startTunnel = canKeepTunnel)
+    refreshExternalIp()
+  }
+
+  fun selectEmbeddedExitNode(node: EmbeddedExitNode) {
+    val host = node.ipv4.ifBlank { node.dnsName.trimEnd('.') }
+    embeddedTailscale.selectExitNode(node) { succeeded, errorMessage ->
+      viewModelScope.launch {
+        if (succeeded) {
+          if (host.isNotBlank()) {
+            settingsRepository.selectExitNode(host, node.displayName)
+          }
+          logDao.insert(
+            DiagnosticLogEntity(
+              timestampMs = System.currentTimeMillis(),
+              source = DiagnosticSource.SERVER.name,
+              severity = CheckStatus.PASS.name,
+              code = "EXIT_ACTIVE",
+              title = "Exit Node aktif: ${node.displayName}",
+              detail = "IP: $host • ID: ${node.stableId} • VPN açılıyor.",
+            ),
+          )
+          _toastMessage.emit("Exit Node ayarlandı (${node.displayName}) — VPN açılıyor")
+          _requestStartVpnEvent.tryEmit(Unit)
+        } else {
+          logDao.insert(
+            DiagnosticLogEntity(
+              timestampMs = System.currentTimeMillis(),
+              source = DiagnosticSource.SERVER.name,
+              severity = CheckStatus.FAIL.name,
+              code = "EXIT_FAIL",
+              title = "Exit Node bağlanamadı: ${node.displayName}",
+              detail = errorMessage.ifBlank { "Tailscale bu Exit Node'u aktif olarak onaylamadı." },
+            ),
+          )
+          _toastMessage.emit(errorMessage.ifBlank { "Exit Node aktifleşemedi: ${node.displayName}" })
+        }
+      }
+    }
+  }
+
+  fun clearEmbeddedExitNode() {
+    embeddedTailscale.selectExitNode(null) { succeeded, _ ->
+      viewModelScope.launch {
+        if (succeeded) {
+          _toastMessage.emit("Exit Node kapatıldı — tünel durduruldu")
+        }
+      }
+    }
+  }
+
+  fun logoutEmbeddedTailscale() {
+    embeddedTailscale.logout()
+    viewModelScope.launch {
+      _toastMessage.emit("Tailscale oturumundan çıkış yapıldı")
     }
   }
 

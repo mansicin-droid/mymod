@@ -1,15 +1,21 @@
 package com.example
 
+import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,12 +37,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -73,6 +82,7 @@ private fun AramaApp(vm: MainViewModel = viewModel()) {
   val currentRoute = backStackEntry?.destination?.route ?: AramaDestination.CONNECT.route
 
   val uiState by vm.uiState.collectAsStateWithLifecycle()
+  val embeddedState by vm.embeddedState.collectAsStateWithLifecycle()
   val tailscaleState by vm.tailscaleState.collectAsStateWithLifecycle()
   val settings by vm.settings.collectAsStateWithLifecycle()
   val logs by vm.logs.collectAsStateWithLifecycle()
@@ -80,6 +90,60 @@ private fun AramaApp(vm: MainViewModel = viewModel()) {
   val logFilter by vm.logFilter.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
+  var autoStartedVpn by remember { mutableStateOf(false) }
+
+  val vpnConsentLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) { result ->
+    if (result.resultCode == Activity.RESULT_OK) {
+      vm.startEmbeddedTailscaleAfterPermission()
+    } else {
+      android.widget.Toast.makeText(
+        context,
+        "VPN izni verilmediği için Tailscale başlatılamadı.",
+        android.widget.Toast.LENGTH_LONG,
+      ).show()
+    }
+  }
+
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) {
+    // Proceed regardless — foreground service still runs
+  }
+
+  fun requestEmbeddedVpn(askNotificationPermission: Boolean = true) {
+    if (!vm.embeddedTailscale.hasSelectedExitNode()) {
+      android.widget.Toast.makeText(
+        context,
+        "Önce listeden bir çevrimiçi Exit Node seçin — tünel başlatılmadı.",
+        android.widget.Toast.LENGTH_SHORT,
+      ).show()
+      return
+    }
+    val prepareIntent = VpnService.prepare(context)
+    if (prepareIntent != null) {
+      vpnConsentLauncher.launch(prepareIntent)
+      return
+    }
+    if (askNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+    vm.startEmbeddedTailscaleAfterPermission()
+  }
+
+  LaunchedEffect(Unit) {
+    if (!autoStartedVpn) {
+      autoStartedVpn = true
+      vm.prepareTailscaleWithoutVpn()
+    }
+  }
 
   fun navigateTo(destination: AramaDestination) {
     navController.navigate(destination.route) {
@@ -103,6 +167,12 @@ private fun AramaApp(vm: MainViewModel = viewModel()) {
     }
   }
 
+  LaunchedEffect(Unit) {
+    vm.requestStartVpnEvent.collect {
+      requestEmbeddedVpn()
+    }
+  }
+
   fun copyToClipboard(label: String, text: String, toast: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -110,30 +180,11 @@ private fun AramaApp(vm: MainViewModel = viewModel()) {
     android.widget.Toast.makeText(context, toast, android.widget.Toast.LENGTH_SHORT).show()
   }
 
-  fun openUrl(url: String) {
-    runCatching {
-      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      context.startActivity(intent)
-    }.onFailure {
-      android.widget.Toast.makeText(context, "Tarayıcı açılamadı: $url", android.widget.Toast.LENGTH_SHORT).show()
-    }
-  }
-
   fun openVpnSettings() {
     runCatching {
       context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure {
       context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-  }
-
-  fun openTailscaleAppOrVpn() {
-    val launchIntent = context.packageManager.getLaunchIntentForPackage("com.tailscale.ipn")
-    if (launchIntent != null) {
-      runCatching { context.startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        .onFailure { openVpnSettings() }
-    } else {
-      openVpnSettings()
     }
   }
 
@@ -227,14 +278,30 @@ private fun AramaApp(vm: MainViewModel = viewModel()) {
             ConnectScreen(
               uiState = uiState,
               settings = settings,
+              embeddedState = embeddedState,
               tailscaleState = tailscaleState,
-              onOpenTailscaleGoogleLogin = { openUrl("https://login.tailscale.com/login") },
-              onOpenTailscaleKeysPage = { openUrl("https://login.tailscale.com/admin/settings/keys") },
-              onOpenTailscaleAppOrVpn = ::openTailscaleAppOrVpn,
-              onFetchDevices = { token -> vm.fetchTailscaleDevices(token) },
-              onSelectExitNode = vm::selectExitNode,
+              onStartEmbeddedVpn = vm::startVpnIfExitNodeSelected,
+              onStopEmbeddedVpn = vm::stopEmbeddedTailscale,
+              onRefreshAll = {
+                vm.refreshEmbeddedTailscale()
+                val token = settings.tailscaleApiToken.ifBlank {
+                  val injected = BuildConfig.TAILSCALE_API_KEY.trim()
+                  if (injected.equals("MY_TAILSCALE_API_KEY", ignoreCase = true)) "" else injected
+                }
+                if (token.isNotBlank()) {
+                  vm.fetchTailscaleDevices(token, persistToken = false, silentToast = false)
+                }
+              },
+              onSelectEmbeddedExitNode = vm::selectEmbeddedExitNode,
+              onSelectRestExitNode = vm::selectExitNode,
+              onClearEmbeddedExitNode = vm::clearEmbeddedExitNode,
               onSaveSipQuick = vm::saveSipQuick,
-              onConnectAndOpenPhone = vm::connectAndOpenPhone,
+              onConnectAndOpenPhone = {
+                if (!embeddedState.vpnTunnelUp && embeddedState.activeExitNodeId.isNotBlank()) {
+                  requestEmbeddedVpn()
+                }
+                vm.connectAndOpenPhone()
+              },
               onOpenDiagnostics = { navigateTo(AramaDestination.DIAGNOSTICS) },
             )
           }
