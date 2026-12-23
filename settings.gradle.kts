@@ -19,6 +19,17 @@ dependencyResolutionManagement {
   repositories {
     google()
     mavenCentral()
+    val exolveToken = System.getenv("EXOLVE_TOKEN") ?: System.getenv("GH_TOKEN") ?: ""
+    val exolveUser = System.getenv("GH_USERNAME") ?: ""
+    if (exolveToken.isNotBlank()) {
+      maven {
+        url = uri("https://maven.pkg.github.com/mtsexolve/mobile-voice-sdk")
+        credentials {
+          username = exolveUser
+          password = exolveToken
+        }
+      }
+    }
   }
 }
 

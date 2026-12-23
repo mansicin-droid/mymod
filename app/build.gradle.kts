@@ -14,10 +14,15 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.arama.kxrtqm"
-    minSdk = 24
+    minSdk = 26
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
+
+    val hasExolveToken = (System.getenv("EXOLVE_TOKEN") ?: System.getenv("GH_TOKEN") ?: "").isNotBlank()
+    val hasTailscaleAar = file("libs/libtailscale.aar").exists()
+    buildConfigField("boolean", "HAS_EXOLVE_SDK", hasExolveToken.toString())
+    buildConfigField("boolean", "HAS_EMBEDDED_TAILSCALE", hasTailscaleAar.toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -83,6 +88,10 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+  implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+  if ((System.getenv("EXOLVE_TOKEN") ?: System.getenv("GH_TOKEN") ?: "").isNotBlank()) {
+    implementation("com.exolve:voicesdk:1.+")
+  }
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

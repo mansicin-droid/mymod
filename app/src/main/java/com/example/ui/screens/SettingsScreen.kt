@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.AppSettings
 import com.example.data.model.SipTransport
@@ -353,12 +354,20 @@ fun SettingsScreen(
           )
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
           StatusChecklistLine(
-            ok = false,
-            text = "Gömülü libtailscale.aar (Go çekirdeği) — sahte VPN eklenmedi; GitHub Actions ile Makefile üzerinden derlenir.",
+            ok = BuildConfig.HAS_EMBEDDED_TAILSCALE,
+            text = if (BuildConfig.HAS_EMBEDDED_TAILSCALE) {
+              "Gömülü libtailscale.aar bu APK içinde bağlı."
+            } else {
+              "Gömülü libtailscale.aar (Go çekirdeği) — bu önizlemede yok; GitHub Actions build.yml ile otomatik derlenip eklenir."
+            },
           )
           StatusChecklistLine(
-            ok = false,
-            text = "MTS Exolve Voice SDK (com.exolve:voicesdk:1.+) — GitHub Packages EXOLVE_TOKEN secret'ı gerekir.",
+            ok = BuildConfig.HAS_EXOLVE_SDK,
+            text = if (BuildConfig.HAS_EXOLVE_SDK) {
+              "MTS Exolve Voice SDK (com.exolve:voicesdk:1.+) bu APK içinde bağlı."
+            } else {
+              "MTS Exolve Voice SDK (com.exolve:voicesdk:1.+) — GitHub Actions'ta EXOLVE_TOKEN secret'ı ile otomatik bağlanır."
+            },
           )
           OutlinedButton(
             onClick = onCopyWorkflow,
